@@ -23,19 +23,54 @@ export function speechStatus(): SpeechStatus {
   return germanVoices().length > 0 ? "ready" : "no-german-voice";
 }
 
+function pickGermanVoice(): SpeechSynthesisVoice | undefined {
+  const voices = germanVoices();
+  const norm = (v: SpeechSynthesisVoice) => v.lang.toLowerCase().replace("_", "-");
+  return (
+    voices.find((v) => norm(v) === "de-de" && v.localService) ??
+    voices.find((v) => norm(v) === "de-de") ??
+    voices.find((v) => v.localService) ??
+    voices[0]
+  );
+}
+
+// Hold a reference to the in-flight utterance: some engines (Chrome, Firefox on
+// Android) let it be garbage-collected mid-playback, which silently stops audio.
+let current: SpeechSynthesisUtterance | null = null;
+
 export function speak(text: string, opts: { rate?: number } = {}) {
   if (!isSpeechSupported()) return;
-
-  window.speechSynthesis.cancel();
+  const synth = window.speechSynthesis;
 
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = "de-DE";
   utterance.rate = opts.rate ?? 0.9;
 
-  const voice = germanVoices()[0];
+  const voice = pickGermanVoice();
   if (voice) utterance.voice = voice;
 
-  window.speechSynthesis.speak(utterance);
+  utterance.onend = () => {
+    if (current === utterance) current = null;
+  };
+  utterance.onerror = (e) => {
+    if (current === utterance) current = null;
+    if (e.error !== "interrupted" && e.error !== "canceled") {
+      console.warn("Speech synthesis error:", e.error);
+    }
+  };
+
+  // Only cancel when something is actually queued: a needless cancel() right
+  // before speak() can cause the new utterance to be dropped on some engines.
+  if (synth.speaking || synth.pending) synth.cancel();
+
+  // speak() must run synchronously inside the click handler: iOS WebKit (which
+  // every iPhone browser, Firefox included, is built on) refuses speech that
+  // isn't started directly from a user gesture — no setTimeout here.
+  current = utterance;
+  // Engines can get stuck "paused" (e.g. after the tab was backgrounded),
+  // which leaves new utterances queued forever.
+  synth.resume();
+  synth.speak(utterance);
 }
 
 export const SPEECH_HINT: Record<SpeechStatus, string | null> = {
